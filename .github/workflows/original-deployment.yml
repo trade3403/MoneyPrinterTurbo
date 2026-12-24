@@ -1,0 +1,56 @@
+name: Original deployment smoke
+on:
+  push:
+    paths:
+      - '.github/workflows/original-deployment.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build original Docker image
+        run: docker build --build-arg DOCKER_BUILD_MIRROR=default --build-arg PIP_USE_OFFICIAL=1 -t moneyprinterturbo .
+      - name: Start original services
+        run: |
+          cp config.example.toml config.toml
+          docker run -d --name mpt-web -p 127.0.0.1:8501:8501 -v "$PWD/config.toml:/MoneyPrinterTurbo/config.toml" moneyprinterturbo
+          docker run -d --name mpt-api -p 127.0.0.1:8080:8080 -v "$PWD/config.toml:/MoneyPrinterTurbo/config.toml" moneyprinterturbo python3 main.py
+      - name: Verify HTTP readiness
+        run: |
+          curl --retry 60 --retry-delay 2 --retry-all-errors -fsS http://127.0.0.1:8501/_stcore/health
+          curl --retry 60 --retry-delay 2 --retry-all-errors -fsS http://127.0.0.1:8080/openapi.json -o /tmp/openapi.json
+          python -c 'import json; print(list(json.load(open("/tmp/openapi.json"))["paths"]))'
+      - name: Verify browser rendering
+        run: |
+          python -m pip install playwright==1.57.0
+          python -m playwright install --with-deps chromium
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              browser = p.chromium.launch()
+              page = browser.new_page(viewport={"width":1440,"height":1000})
+              page.goto("http://127.0.0.1:8501", wait_until="domcontentloaded")
+              page.locator('[data-testid="stAppViewContainer"]').wait_for(timeout=90000)
+              page.wait_for_timeout(8000)
+              assert page.locator('[data-testid="stException"]').count() == 0
+              print(page.locator("body").inner_text()[:12000])
+              page.screenshot(path="webui.png", full_page=True)
+              browser.close()
+          PY
+      - name: Service logs
+        if: always()
+        run: |
+          docker ps -a
+          docker logs mpt-web || true
+          docker logs mpt-api || true
+      - name: Save screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: original-webui
+          path: webui.png
+          if-no-files-found: ignore
