@@ -1,0 +1,88 @@
+name: Cafe vertical short
+on:
+  push:
+    paths:
+      - '.github/workflows/cafe-vertical-short.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  short:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build original image
+        run: docker build --build-arg DOCKER_BUILD_MIRROR=default --build-arg PIP_USE_OFFICIAL=1 -t moneyprinterturbo .
+      - name: Install media tools
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Acquire licensed cafe footage
+        run: |
+          mkdir -p short-output
+          python - <<'PY'
+          import urllib.request, urllib.parse, json, subprocess, pathlib, re
+          root=pathlib.Path("short-output")
+          headers={"User-Agent":"EngfunCafeDemo/1.0 (https://github.com/trade3403/MoneyPrinterTurbo)"}
+          def fetch(url):
+              return urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=45)
+          manifest=[]
+          used=set()
+          for i,queries in enumerate([["coffee shop interior","cafe coffee"],["espresso coffee preparation","coffee pouring"],["latte art","cup of coffee"]]):
+              found=False
+              for query in queries:
+                  args={"action":"query","generator":"search","gsrsearch":query+" filetype:video","gsrnamespace":6,"gsrlimit":20,"prop":"imageinfo","iiprop":"url|size|mime|extmetadata","format":"json"}
+                  data=json.load(fetch("https://commons.wikimedia.org/w/api.php?"+urllib.parse.urlencode(args)))
+                  for page in sorted(data.get("query",{}).get("pages",{}).values(),key=lambda x:x.get("index",999)):
+                      info=page.get("imageinfo",[{}])[0]; meta=info.get("extmetadata",{})
+                      license=meta.get("LicenseShortName",{}).get("value","")
+                      if license not in ("CC0","CC BY 4.0","CC BY 3.0","Public domain","CC BY-SA 4.0","CC BY-SA 3.0"): continue
+                      if page["title"] in used or not info.get("mime","").startswith("video/") or info.get("size",0)>80000000 or min(info.get("width",0),info.get("height",0))<480: continue
+                      src=root/f"source-{i}.video"
+                      try:
+                          with fetch(info["url"]) as f: src.write_bytes(f.read())
+                          subprocess.run(["ffmpeg","-v","error","-y","-i",str(src),"-t","6","-an","-vf","scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=24","-c:v","libx264","-preset","fast","-pix_fmt","yuv420p",str(root/f"clip-{i}.mp4")],check=True,timeout=90)
+                          manifest.append({"file":page["title"],"url":info.get("descriptionurl"),"license":license,"license_url":meta.get("LicenseUrl",{}).get("value"),"author":re.sub("<[^>]+>","",meta.get("Artist",{}).get("value","")),"changes":"vertical crop, trim, mute"})
+                          used.add(page["title"]); found=True; break
+                      except Exception as e: print("Rejected",page["title"],str(e))
+                      finally: src.unlink(missing_ok=True)
+                  if found: break
+              if not found: raise RuntimeError("No eligible footage for scene "+str(i))
+          (root/"sources.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2))
+          print(json.dumps(manifest,ensure_ascii=False))
+          PY
+      - name: Render with original pipeline
+        run: |
+          cp config.example.toml config.toml
+          docker run --rm -i -v "$PWD/config.toml:/MoneyPrinterTurbo/config.toml" -v "$PWD/short-output:/short-output" moneyprinterturbo python - <<'PY'
+          from app.models.schema import VideoParams, MaterialInfo
+          from app.services import task
+          from pathlib import Path
+          from uuid import uuid4
+          import shutil,time
+          local=Path("/MoneyPrinterTurbo/storage/local_videos")
+          local.mkdir(parents=True,exist_ok=True)
+          for i in range(3): shutil.copyfile(f"/short-output/clip-{i}.mp4",local/f"clip-{i}.mp4")
+          params=VideoParams(video_subject="English at a cafe",video_script="Ordering coffee in English? Try this. Can I have a latte, please? And to go, please. Thank you. Have a nice day!",video_terms=["coffee"],video_source="local",video_materials=[MaterialInfo(provider="local",url=str(local/f"clip-{i}.mp4"),duration=6) for i in range(3)],video_aspect="9:16",video_concat_mode="sequential",video_clip_duration=6,voice_name="en-US-JennyNeural-Female",voice_rate=0.9,video_language="en",bgm_type="none",bgm_volume=0,subtitle_enabled=True,subtitle_position="custom",custom_position=72,font_size=64,stroke_width=3,text_fore_color="#FFFFFF")
+          t=time.monotonic()
+          result=task.start(str(uuid4()),params)
+          print("RESULT",result,"SECONDS",time.monotonic()-t)
+          assert result and result.get("videos"),result
+          shutil.copyfile(result["videos"][0],"/short-output/cafe-short.mp4")
+          shutil.copyfile(result["subtitle_path"],"/short-output/subtitle.srt")
+          PY
+      - name: Verify output and extract review frames
+        run: |
+          ffprobe -v error -show_format -show_streams -of json short-output/cafe-short.mp4 | tee short-output/ffprobe.json
+          ffmpeg -v error -i short-output/cafe-short.mp4 -f null -
+          ffmpeg -v error -i short-output/cafe-short.mp4 -vf 'fps=1/3,scale=270:-1,tile=4x2' -frames:v 1 short-output/contact.jpg
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cafe-vertical-short
+          path: |
+            short-output/cafe-short.mp4
+            short-output/subtitle.srt
+            short-output/sources.json
+            short-output/ffprobe.json
+            short-output/contact.jpg
+          if-no-files-found: warn
