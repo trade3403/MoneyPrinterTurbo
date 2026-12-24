@@ -1,0 +1,68 @@
+name: Chatterbox Turbo CPU experiment
+on:
+  push:
+    branches: [tts-experiment]
+    paths: ['.github/workflows/chatterbox-cpu.yml']
+permissions:
+  contents: read
+jobs:
+  speech:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Inspect hardware
+        run: |
+          lscpu
+          free -h
+      - name: Install Chatterbox
+        run: |
+          python -m pip install --upgrade pip
+          pip install chatterbox-tts
+          pip freeze
+      - name: Generate and validate audio
+        env:
+          CUDA_VISIBLE_DEVICES: ''
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          cat > /tmp/speech.py <<'PY'
+          import time, json, torch, numpy as np, soundfile as sf
+          from chatterbox.tts_turbo import ChatterboxTurboTTS
+          torch.set_num_threads(min(4, torch.get_num_threads()))
+          torch.manual_seed(42)
+          start = time.monotonic()
+          model = ChatterboxTurboTTS.from_pretrained(device="cpu")
+          load = time.monotonic()-start
+          rate = model.sr
+          clips = []
+          timings = []
+          for i, text in enumerate(["Do you think in English?", "Hmm, not yet. [laugh]", "That's okay! Let's practice together."]):
+              start = time.monotonic()
+              audio = model.generate(text).detach().cpu().numpy().reshape(-1)
+              elapsed = time.monotonic()-start
+              assert len(audio) >= rate//4 and np.isfinite(audio).all() and np.max(np.abs(audio)) > .001
+              sf.write(f"output/turn-{i+1}.wav", audio, rate)
+              clips.append(audio)
+              timings.append(elapsed)
+          dialogue = np.concatenate([v for i, clip in enumerate(clips) for v in ([clip, np.zeros(int(rate*.25))] if i < len(clips)-1 else [clip])])
+          sf.write("output/dialogue.wav", dialogue, rate)
+          decoded, actual_rate = sf.read("output/dialogue.wav")
+          assert actual_rate == rate and len(decoded) >= rate*2 and np.isfinite(decoded).all()
+          metrics = dict(load_seconds=load, inference_seconds=sum(timings), turn_seconds=timings, audio_seconds=len(decoded)/rate, sample_rate=rate, real_time_factor=sum(timings)/(sum(map(len,clips))/rate), voice_mode="default single voice; no reference audio")
+          print(json.dumps(metrics, indent=2), flush=True)
+          with open("output/metrics.json","w") as f:
+              json.dump(metrics,f,indent=2)
+          PY
+          /usr/bin/time -v python -u /tmp/speech.py 2>&1 | tee output/metrics.txt
+          test -s output/dialogue.wav
+          test -s output/metrics.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chatterbox-cpu-results
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
