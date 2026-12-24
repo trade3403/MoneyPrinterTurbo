@@ -27,13 +27,14 @@ jobs:
         env:
           CUDA_VISIBLE_DEVICES: ''
         run: |
+          set -euo pipefail
           mkdir -p output
           cat > /tmp/speech.py <<'PY'
           import time, torch, soundfile as sf, numpy as np
           from dia.model import Dia
           torch.set_num_threads(min(4, torch.get_num_threads()))
           start = time.monotonic()
-          model = Dia.from_pretrained("nari-labs/Dia-1.6B", compute_dtype="float32", device=torch.device("cpu"))
+          model = Dia.from_pretrained("nari-labs/Dia-1.6B-0626", compute_dtype="float32", device=torch.device("cpu"))
           print("Load seconds:", time.monotonic()-start, flush=True)
           start = time.monotonic()
           audio = model.generate("[S1] Do you think in English? [S2] Hmm, not yet. (laughs) [S1] That's okay! Let's practice together.", max_tokens=768, use_torch_compile=False)
@@ -43,6 +44,15 @@ jobs:
           print("Audio seconds:", len(audio)/44100)
           PY
           /usr/bin/time -v python -u /tmp/speech.py 2>&1 | tee output/metrics.txt
+      - name: Validate WAV
+        run: |
+          python - <<'PY'
+          import soundfile as sf, numpy as np
+          audio, rate = sf.read("output/dialogue.wav")
+          assert rate == 44100 and len(audio) >= rate * 2
+          assert np.isfinite(audio).all() and np.max(np.abs(audio)) > 0.001
+          print("Validated duration:", len(audio)/rate)
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
