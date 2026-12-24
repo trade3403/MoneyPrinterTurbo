@@ -1,0 +1,52 @@
+name: Original video sample
+on:
+  push:
+    paths:
+      - '.github/workflows/original-video-sample.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sample:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build original image
+        run: docker build --build-arg DOCKER_BUILD_MIRROR=default --build-arg PIP_USE_OFFICIAL=1 -t moneyprinterturbo .
+      - name: Prepare original sample illustrations
+        run: |
+          mkdir -p sample-output
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          for i,(title,phrase,color) in enumerate([("ENGLISH AT A CAFE","Can I have a coffee, please?","0x34495e"),("ORDERING COFFEE","A latte, please.","0x735443"),("SAY THANK YOU","Thank you. Have a nice day!","0x355c50")]):
+              subprocess.run(["ffmpeg","-y","-f","lavfi","-i",f"color=c={color}:s=1920x1080:d=5:r=24","-vf",f"drawbox=x=760:y=250:w=400:h=300:color=white:t=fill,drawbox=x=800:y=290:w=320:h=220:color=0x8b5a3c:t=fill,drawbox=x=1160:y=310:w=90:h=130:color=white:t=18,drawtext=text='{title}':fontsize=64:fontcolor=white:x=(w-tw)/2:y=100,drawtext=text='{phrase}':fontsize=54:fontcolor=white:x=(w-tw)/2:y=650","-c:v","libx264","-pix_fmt","yuv420p",f"sample-output/clip-{i}.mp4"],check=True)
+          PY
+      - name: Generate video through unmodified application
+        run: |
+          cp config.example.toml config.toml
+          docker run --rm -i -v "$PWD/config.toml:/MoneyPrinterTurbo/config.toml" -v "$PWD/sample-output:/sample-output" moneyprinterturbo python - <<'PY'
+          from app.models.schema import VideoParams, MaterialInfo
+          from app.services import task
+          from pathlib import Path
+          from uuid import uuid4
+          import shutil, time
+          params=VideoParams(video_subject="English at a cafe",video_script="Can I have a coffee, please? A latte, please. Thank you. Have a nice day!",video_terms=["coffee"],video_source="local",video_materials=[MaterialInfo(provider="local",url=f"/sample-output/clip-{i}.mp4",duration=5) for i in range(3)],video_aspect="16:9",video_concat_mode="sequential",voice_name="en-US-JennyNeural-Female",voice_rate=0.9,video_language="en",bgm_type="none",bgm_volume=0,subtitle_enabled=True)
+          started=time.monotonic()
+          result=task.start(str(uuid4()),params)
+          print("RESULT",result,"SECONDS",time.monotonic()-started)
+          assert result and result.get("videos"), result
+          shutil.copyfile(result["videos"][0],"/sample-output/english-cafe.mp4")
+          PY
+      - name: Verify video
+        run: |
+          ffprobe -v error -show_format -show_streams -of json sample-output/english-cafe.mp4 | tee sample-output/ffprobe.json
+          ffmpeg -v error -i sample-output/english-cafe.mp4 -f null -
+      - uses: actions/upload-artifact@v4
+        with:
+          name: english-cafe-video
+          path: |
+            sample-output/english-cafe.mp4
+            sample-output/ffprobe.json
+          if-no-files-found: error
