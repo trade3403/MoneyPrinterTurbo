@@ -38,7 +38,11 @@ jobs:
           from pathlib import Path
           from uuid import uuid4
           import shutil, time
-          params=VideoParams(video_subject="English at a cafe",video_script="Can I have a coffee, please? A latte, please. Thank you. Have a nice day!",video_terms=["coffee"],video_source="local",video_materials=[MaterialInfo(provider="local",url=f"/sample-output/clip-{i}.mp4",duration=5) for i in range(3)],video_aspect="16:9",video_concat_mode="sequential",voice_name="en-US-JennyNeural-Female",voice_rate=0.9,video_language="en",bgm_type="none",bgm_volume=0,subtitle_enabled=True)
+          local_dir=Path("/MoneyPrinterTurbo/storage/local_videos")
+          local_dir.mkdir(parents=True,exist_ok=True)
+          for i in range(3):
+              shutil.copyfile(f"/sample-output/clip-{i}.mp4",local_dir / f"clip-{i}.mp4")
+          params=VideoParams(video_subject="English at a cafe",video_script="Can I have a coffee, please? A latte, please. Thank you. Have a nice day!",video_terms=["coffee"],video_source="local",video_materials=[MaterialInfo(provider="local",url=str(local_dir / f"clip-{i}.mp4"),duration=5) for i in range(3)],video_aspect="16:9",video_concat_mode="sequential",voice_name="en-US-JennyNeural-Female",voice_rate=0.9,video_language="en",bgm_type="none",bgm_volume=0,subtitle_enabled=True)
           started=time.monotonic()
           result=task.start(str(uuid4()),params)
           print("RESULT",result,"SECONDS",time.monotonic()-started)
