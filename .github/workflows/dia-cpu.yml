@@ -1,0 +1,52 @@
+name: Dia CPU speech experiment
+on:
+  push:
+    branches: [tts-experiment]
+    paths: ['.github/workflows/dia-cpu.yml']
+permissions:
+  contents: read
+jobs:
+  speech:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Inspect hardware
+        run: |
+          lscpu
+          free -h
+          df -h
+      - name: Install Dia
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install git+https://github.com/nari-labs/dia.git
+      - name: Generate dialogue
+        env:
+          CUDA_VISIBLE_DEVICES: ''
+        run: |
+          mkdir -p output
+          cat > /tmp/speech.py <<'PY'
+          import time, torch, soundfile as sf, numpy as np
+          from dia.model import Dia
+          torch.set_num_threads(min(4, torch.get_num_threads()))
+          start = time.monotonic()
+          model = Dia.from_pretrained("nari-labs/Dia-1.6B", compute_dtype="float32", device=torch.device("cpu"))
+          print("Load seconds:", time.monotonic()-start, flush=True)
+          start = time.monotonic()
+          audio = model.generate("[S1] Do you think in English? [S2] Hmm, not yet. (laughs) [S1] That's okay! Let's practice together.", max_tokens=768, use_torch_compile=False)
+          print("Inference seconds:", time.monotonic()-start, flush=True)
+          assert np.isfinite(audio).all() and np.max(np.abs(audio)) > 0.001
+          sf.write("output/dialogue.wav", audio, 44100)
+          print("Audio seconds:", len(audio)/44100)
+          PY
+          /usr/bin/time -v python -u /tmp/speech.py 2>&1 | tee output/metrics.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dia-cpu-results
+          path: output/
+          if-no-files-found: warn
+          retention-days: 7
