@@ -1,0 +1,76 @@
+name: Chatterbox one minute podcast
+on:
+  push:
+    branches: [tts-experiment]
+    paths: ['.github/workflows/chatterbox-podcast.yml']
+permissions:
+  contents: read
+jobs:
+  podcast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          pip install chatterbox-tts
+          sudo apt-get update
+          sudo apt-get install -y espeak-ng ffmpeg
+      - name: Generate podcast
+        env:
+          CUDA_VISIBLE_DEVICES: ''
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          espeak-ng -v en-us+m3 -s 155 -w /tmp/host-a.wav "Welcome to our English practice. Today we are learning to think directly in English. Start with simple sentences and practice every day."
+          espeak-ng -v en-us+f3 -s 165 -w /tmp/host-b.wav "That sounds interesting. I want to speak naturally and feel confident when I talk with my friends. Let us try an example together."
+          cat > /tmp/podcast.py <<'PY'
+          import time, json, torch, numpy as np, soundfile as sf
+          from chatterbox.tts_turbo import ChatterboxTurboTTS
+          torch.set_num_threads(min(4, torch.get_num_threads()))
+          torch.manual_seed(42)
+          start=time.monotonic()
+          model=ChatterboxTurboTTS.from_pretrained(device="cpu")
+          load=time.monotonic()-start
+          script=[
+            ("a","Have you ever tried to speak English, but your brain keeps translating every single word?"),
+            ("b","Oh, absolutely! [laugh] Sometimes I forget what I wanted to say before I finish translating."),
+            ("a","Here is a simple trick. Look around your room and name three things in English."),
+            ("b","A window, a chair, and my coffee. Wait, is it really that simple?"),
+            ("a","Yes! Now make a short sentence about each thing. The window is open. My coffee is warm."),
+            ("b","So I do not need to translate a complicated sentence in my head first?"),
+            ("a","Exactly. Start small. Describe what you are doing, what you see, and how you feel."),
+            ("b","I love that! I can practice while walking to work or making breakfast."),
+            ("a","Try it for five minutes every day. Give yourself permission to make mistakes."),
+            ("b","All right! [laugh] Tomorrow morning, my first thought will be in English. See you next time!")
+          ]
+          clips=[]; metrics=[]; rate=model.sr
+          for i,(speaker,line) in enumerate(script):
+              start=time.monotonic()
+              audio=model.generate(line,audio_prompt_path=f"/tmp/host-{speaker}.wav").detach().cpu().numpy().reshape(-1)
+              assert len(audio)>rate//2 and np.isfinite(audio).all() and np.max(np.abs(audio))>.001
+              sf.write(f"output/turn-{i+1:02}.wav",audio,rate)
+              clips.extend([audio,np.zeros(int(rate*.25),dtype=np.float32)])
+              metrics.append(dict(speaker=speaker,text=line,seconds=len(audio)/rate,inference=time.monotonic()-start))
+          combined=np.concatenate(clips[:-1])
+          sf.write("output/podcast.wav",combined,rate)
+          decoded,sr=sf.read("output/podcast.wav")
+          duration=len(decoded)/sr
+          report=dict(duration=duration,load_seconds=load,inference_seconds=sum(x["inference"] for x in metrics),turns=metrics,voice_reference="synthetic eSpeak voices; experimental")
+          print(json.dumps(report,indent=2),flush=True)
+          with open("output/metrics.json","w") as f: json.dump(report,f,indent=2)
+          assert sr==rate and np.isfinite(decoded).all() and 50<=duration<=70, f"Duration outside target: {duration}"
+          PY
+          /usr/bin/time -v python -u /tmp/podcast.py 2>&1 | tee output/metrics.txt
+          ffmpeg -v error -i output/podcast.wav -codec:a libmp3lame -b:a 128k output/podcast.mp3
+          test -s output/podcast.mp3
+          ffmpeg -v error -i output/podcast.mp3 -f null -
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chatterbox-one-minute
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
